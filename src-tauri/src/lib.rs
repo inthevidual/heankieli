@@ -1,3 +1,4 @@
+mod applog;
 pub mod engine;
 pub mod media;
 pub mod models;
@@ -269,6 +270,12 @@ fn delete_project(app: AppHandle, media_path: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_log_dir() {
+                applog::init(&dir);
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())

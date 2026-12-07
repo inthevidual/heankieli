@@ -79,10 +79,14 @@ struct LiveSegment {
 
 struct Loaded {
     id: String,
+    gpu: bool,
     ctx: Arc<WhisperContext>,
 }
 
 static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+
+/// Set when the GPU failed once: later files go straight to the CPU.
+static GPU_FAILED: AtomicBool = AtomicBool::new(false);
 
 pub fn backend() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -96,10 +100,10 @@ pub fn backend() -> &'static str {
     }
 }
 
-fn load(m: &ModelSpec, path: &str) -> Result<Arc<WhisperContext>, String> {
+fn load(m: &ModelSpec, path: &str, gpu: bool) -> Result<Arc<WhisperContext>, String> {
     let mut slot = LOADED.lock().unwrap();
     if let Some(l) = slot.as_ref() {
-        if l.id == m.id {
+        if l.id == m.id && l.gpu == gpu {
             return Ok(l.ctx.clone());
         }
     }
@@ -111,17 +115,31 @@ fn load(m: &ModelSpec, path: &str) -> Result<Arc<WhisperContext>, String> {
         Dtw::Medium => DtwModelPreset::Medium,
     };
     let mut cp = WhisperContextParameters::default();
-    cp.use_gpu(true);
+    cp.use_gpu(gpu);
     cp.flash_attn(false); // not compatible with DTW timestamps
     cp.dtw_parameters(DtwParameters { mode: DtwMode::ModelPreset { model_preset: preset }, ..Default::default() });
-    let ctx = WhisperContext::new_with_params(path, cp).map_err(|e| format!("Could not load the model: {e:?}"))?;
+    log::info!("loading {} ({})", m.name, if gpu { backend() } else { "CPU" });
+    let ctx = WhisperContext::new_with_params(path, cp).map_err(|e| with_log(format!("Could not load the model: {e:?}")))?;
     let ctx = Arc::new(ctx);
-    *slot = Some(Loaded { id: m.id.to_string(), ctx: ctx.clone() });
+    *slot = Some(Loaded { id: m.id.to_string(), gpu, ctx: ctx.clone() });
     Ok(ctx)
 }
 
 pub fn unload() {
     *LOADED.lock().unwrap() = None;
+}
+
+/// An error message with whisper.cpp's own warnings, and where the full log is.
+fn with_log(msg: String) -> String {
+    let recent = crate::applog::recent();
+    let mut s = msg;
+    if !recent.is_empty() {
+        s += &format!("\n\n{recent}");
+    }
+    if let Some(p) = crate::applog::path() {
+        s += &format!("\n\nLog: {}", p.display());
+    }
+    s
 }
 
 /// A stretch of speech: where it sits in the audio sent to Whisper and where in the original.
@@ -318,17 +336,15 @@ pub fn run(
     let quiet = pauses(&audio, sr);
     drop(audio);
 
-    emit("loading", 0.0);
-    let ctx = load(m, &model_path.to_string_lossy())?;
-    let mut state = ctx.create_state().map_err(|e| format!("Could not start the model: {e:?}"))?;
-
     let accurate = m.quality == "accurate";
     let strategy = if accurate {
         SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
     } else {
         SamplingStrategy::Greedy { best_of: 5 }
     };
-    let mut params = FullParams::new(strategy);
+    let prompt = job.prompt.clone().unwrap_or_default();
+    let make_params = || {
+    let mut params = FullParams::new(strategy.clone());
     params.set_n_threads(num_threads());
     params.set_language(Some(m.language));
     params.set_translate(false);
@@ -338,7 +354,6 @@ pub fn run(
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
-    let prompt = job.prompt.clone().unwrap_or_default();
     if !prompt.trim().is_empty() {
         params.set_initial_prompt(prompt.trim());
     }
@@ -359,16 +374,56 @@ pub fn run(
         });
     }
     {
+        // whisper-rs 0.16's set_abort_callback_safe stores the closure as a
+        // Box<dyn FnMut() -> bool> but its trampoline reads it back as the
+        // closure's own type, so a plain closure is called through a wrong
+        // pointer and answers "abort" at random. Metal asks during the
+        // encoder, which then failed with error -6. Handing it a boxed
+        // closure makes the two types the same.
         let cancel = cancel.clone();
-        params.set_abort_callback_safe(move || cancel.load(Ordering::Relaxed));
+        let abort: Box<dyn FnMut() -> bool> = Box::new(move || cancel.load(Ordering::Relaxed));
+        params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort);
     }
 
-    emit("transcribing", 0.0);
-    let result = state.full(params, &input);
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".into());
-    }
-    result.map_err(|e| format!("Transcription failed: {e:?}"))?;
+    params
+    };
+
+    // The GPU first; if it fails (out of memory, a Metal or Vulkan feature the
+    // machine lacks...), the same file again on the CPU, slower but it works.
+    let mut gpu = !GPU_FAILED.load(Ordering::Relaxed) && backend() != "CPU";
+    let (ctx, state) = loop {
+        crate::applog::clear_recent();
+        emit("loading", 0.0);
+        let ctx = match load(m, &model_path.to_string_lossy(), gpu) {
+            Ok(c) => c,
+            Err(e) if gpu => {
+                log::warn!("{e}; trying the CPU");
+                GPU_FAILED.store(true, Ordering::Relaxed);
+                unload();
+                gpu = false;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let mut state = ctx.create_state().map_err(|e| with_log(format!("Could not start the model: {e:?}")))?;
+        emit("transcribing", 0.0);
+        let result = state.full(make_params(), &input);
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        match result {
+            Ok(_) => break (ctx, state),
+            Err(e) if gpu => {
+                log::warn!("transcription on the {} failed ({e:?}); trying the CPU", backend());
+                GPU_FAILED.store(true, Ordering::Relaxed);
+                drop(state);
+                drop(ctx);
+                unload();
+                gpu = false;
+            }
+            Err(e) => return Err(with_log(format!("Transcription failed: {e:?}"))),
+        }
+    };
 
     let eot = ctx.token_eot();
     let mut segments = Vec::new();
