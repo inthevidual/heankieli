@@ -5,6 +5,8 @@
   import { shortClock } from "../lib/formats";
   import type { Cue } from "../lib/types";
   import Icon from "./Icon.svelte";
+  import { draw, prepare, type Prepared } from "../lib/render";
+  import type { Look } from "../lib/types";
 
   let video = $state<HTMLVideoElement | null>(null);
   let stage = $state<HTMLDivElement | null>(null);
@@ -137,26 +139,24 @@
 
   export { jumpCue };
 
-  let fontPx = $derived((store.settings.look.size / 100) * frame.h);
-  let textShadow = $derived.by(() => {
-    const L = store.settings.look;
-    const s = Math.max(1, fontPx * 0.06);
-    if (L.background === "outline") {
-      const c = L.boxColor;
-      const d: string[] = [];
-      for (let a = 0; a < 16; a++) {
-        const r = (a / 16) * Math.PI * 2;
-        d.push(`${(Math.cos(r) * s).toFixed(2)}px ${(Math.sin(r) * s).toFixed(2)}px 0 ${c}`);
-      }
-      return d.join(",");
-    }
-    if (L.background === "shadow") return `0 ${s}px ${s * 2.5}px rgba(0,0,0,.9), 0 0 ${s * 1.5}px rgba(0,0,0,.8)`;
-    return "none";
+  // subtitles are drawn by the same code that renders the video exports
+  let canvas = $state<HTMLCanvasElement | null>(null);
+  let dpr = $state(window.devicePixelRatio || 1);
+  let prepared = $state<Prepared | null>(null);
+  $effect(() => {
+    const look = $state.snapshot(store.settings.look) as Look;
+    let alive = true;
+    prepare(look).then((p) => { if (alive) prepared = p; });
+    return () => { alive = false; };
   });
-  function hexA(hex: string, a: number) {
-    const n = parseInt(hex.slice(1), 16);
-    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
-  }
+  $effect(() => {
+    if (!canvas || !prepared) return;
+    const w = Math.round(frame.w * dpr), h = Math.round(frame.h * dpr);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (ctx) draw(ctx, w, h, active?.lines ?? [], prepared);
+  });
 </script>
 
 <div class="player">
@@ -184,34 +184,7 @@
             <span class="fname">{item.name}</span>
           </div>
         {/if}
-        {#if active && frame.h}
-          {@const L = store.settings.look}
-          <div class="subs" style:bottom="{(L.bottom / 100) * frame.h}px">
-            <div
-              class="block"
-              class:left={L.align === "left"}
-              style:font-family="'{L.font}', 'Noto Sans', sans-serif"
-              style:font-weight={L.weight}
-              style:font-stretch="{L.width}%"
-              style:font-size="{fontPx}px"
-              style:line-height={L.lineHeight}
-            >
-              {#each active.lines as line, i (i)}
-                <span
-                  class="plate"
-                  style:background={L.background === "box" ? hexA(L.boxColor, L.boxOpacity) : "transparent"}
-                  style:padding={L.background === "box" ? `0 ${fontPx * 0.3}px` : "0"}
-                ><span
-                    class="txt"
-                    class:shade={L.shade}
-                    style:--c={L.color}
-                    style:color={L.shade ? "transparent" : L.color}
-                    style:text-shadow={L.shade ? "none" : textShadow}
-                  >{line}</span></span>
-              {/each}
-            </div>
-          </div>
-        {/if}
+        <canvas class="subs" bind:this={canvas}></canvas>
         {#if proxying !== null}
           <div class="notice">
             <span>{t("makingPreview")}</span>
@@ -260,17 +233,7 @@
   .audio-only { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; color: #7d8696; background: radial-gradient(ellipse at 50% 40%, #1b2433, #0b0f15); cursor: pointer; }
   .audio-only .label { color: #9aa3b2; }
   .fname { font-size: 13px; color: #6b7484; max-width: 70%; text-align: center; overflow-wrap: anywhere; }
-  .subs { position: absolute; left: 3%; right: 3%; display: flex; justify-content: center; pointer-events: none; white-space: pre; }
-  .block { display: inline-flex; flex-direction: column; align-items: center; gap: 0.1em; }
-  .block.left { align-items: flex-start; }
-  .plate { display: inline-block; }
-  /* SVT: white shading to light grey towards the baseline, with a soft shadow */
-  .txt.shade {
-    background: linear-gradient(to bottom, var(--c) 28%, color-mix(in srgb, var(--c) 52%, #000) 86%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    filter: drop-shadow(0 0.03em 0.035em rgba(0, 0, 0, 0.8));
-  }
+  .subs { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .notice { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(13, 17, 23, 0.86); color: #e8ebf0; padding: 14px 18px; border-radius: var(--radius); display: grid; gap: 10px; font-size: 14px; max-width: 80%; text-align: center; }
   .pbar { height: 4px; background: rgba(255, 255, 255, 0.15); border-radius: 4px; overflow: hidden; }
   .pbar span { display: block; height: 100%; background: var(--yellow); }

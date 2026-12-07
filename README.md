@@ -34,7 +34,16 @@ computer: NVIDIA GPUs (CUDA) on Linux, Apple Silicon (Metal) on macOS.
   are stored on the words themselves, so they survive a change of layout, and
   everything is autosaved per file.
 - **Save** as SRT, WebVTT, plain text (paragraphs) or text with timestamps, next
-  to the media file (`film.sv.srt`) or in a chosen folder. Use **Save all** for
+  to the media file (`film.sv.srt`) or in a chosen folder.
+- **Subtitles for an editor** such as DaVinci Resolve, drawn exactly as in the
+  preview, with transparency, at the source's size and frame rate:
+  - **Pictures + FCPXML**: a transparent PNG per subtitle in
+    `film.sv.subtitles/` and `film.sv.subtitles.fcpxml`, a timeline that places
+    them. Import the timeline (File → Import → Timeline) and copy its clips onto
+    a track above the picture; each subtitle stays its own clip. Quick and small.
+  - **ProRes 4444 video**: `film.sv.subtitles.mov`, one file with alpha the
+    length of the source, to lay on a track above the picture. About 3 GB and a
+    few minutes per hour of 1080p. Use **Save all** for
   the whole queue, or save automatically when each file is done.
 - **Queue**: drop several files and transcribe them in one go.
 - Interface in Swedish or English, following the system language.

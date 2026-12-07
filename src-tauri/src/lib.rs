@@ -1,6 +1,8 @@
 pub mod engine;
 pub mod media;
 pub mod models;
+pub mod overlay;
+pub mod speakers;
 mod serve;
 
 use serde::Serialize;
@@ -184,6 +186,50 @@ fn cancel_preview() {
     media::cancel_proxy();
 }
 
+fn overlay_temp(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_cache_dir().map_err(|e| e.to_string())?.join("overlay"))
+}
+
+/// A folder for the frames of an export: next to the output for the FCPXML,
+/// or `None` for a scratch folder in the cache (the ProRes file).
+#[tauri::command]
+fn overlay_frames_dir(app: AppHandle, path: Option<String>) -> Result<String, String> {
+    let dir = match path {
+        Some(p) => PathBuf::from(p),
+        None => overlay_temp(&app)?,
+    };
+    overlay::frames_dir(&dir)?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn render_overlay(app: AppHandle, job: overlay::Job) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = overlay::render_prores(&job, |p| {
+            let _ = app.emit("overlay-progress", p);
+        });
+        if overlay_temp(&app).is_ok_and(|t| PathBuf::from(&job.dir) == t) {
+            let _ = std::fs::remove_dir_all(&job.dir);
+        }
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Which microphone each word comes from, from a file with one per channel.
+#[tauri::command]
+async fn speaker_labels(media_path: String, speaker_path: String, words: Vec<speakers::Span>) -> Result<Vec<Option<u8>>, String> {
+    tauri::async_runtime::spawn_blocking(move || speakers::speakers(&media_path, &speaker_path, &words))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_overlay() {
+    overlay::cancel();
+}
+
 fn project_file(app: &AppHandle, media_path: &str) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("projects");
@@ -244,6 +290,10 @@ pub fn run() {
             save_project,
             load_project,
             delete_project,
+            overlay_frames_dir,
+            render_overlay,
+            cancel_overlay,
+            speaker_labels,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PlumppuVox Heänkieli");

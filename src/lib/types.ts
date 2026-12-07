@@ -16,6 +16,11 @@ export interface Word {
   cueStart?: number;
   /** the subtitle ending with this word ends exactly here (manual timing) */
   cueEnd?: number;
+  /**
+   * the microphone channel this word was clearly loudest on, from a speaker
+   * file (one microphone per channel); absent when neither was
+   */
+  spk?: number;
 }
 
 export interface Cue {
@@ -45,6 +50,18 @@ export interface LayoutRules {
   balance: "bottom" | "balanced" | "top";
   /** snap cue times to video frames */
   snapFrames: boolean;
+  /** leave out the full stop that ends a subtitle (Swedish TV); ? and ! stay */
+  dropFinalStop: boolean;
+  /**
+   * leave the screen empty in pauses: a subtitle ends shortly after its
+   * speech instead of staying up for reading time (short gaps still close)
+   */
+  pauseGaps: boolean;
+  /**
+   * a new sentence starts a new subtitle rather than the second line of one
+   * whose first line ends the sentence before (unless that would flash by)
+   */
+  sentenceSplit: boolean;
 }
 
 export interface Look {

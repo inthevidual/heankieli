@@ -212,6 +212,7 @@
     <button class="icon-btn" title="{t('redoEdit')} (Ctrl+Shift+Z)" disabled={!item?.future.length} onclick={() => store.redo()}><Icon name="redo" /></button>
     <button class="icon-btn" title={t("insertCue")} disabled={!item || item.status !== "done"} onclick={insert}><Icon name="insert" /></button>
     <button class="icon-btn" class:on={finding} title={t("find")} onclick={() => (finding = !finding)}><Icon name="search" /></button>
+    <button class="icon-btn" title={t("speakersFromFile")} disabled={!item || item.status !== "done"} onclick={() => store.loadSpeakers()}><Icon name="wave" /></button>
     <span class="count label">{t("cues", { n: cues.length })}</span>
     <label class="check follow"><input type="checkbox" bind:checked={store.settings.follow} />{t("follow")}</label>
   </div>

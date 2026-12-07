@@ -100,16 +100,25 @@ export function toTimestamped(words: Word[]): string {
   return lines.join("\n") + "\n";
 }
 
-export type Format = "srt" | "vtt" | "txt" | "tstxt";
+export type TextFormat = "srt" | "vtt" | "txt" | "tstxt";
+/** pictures for an editor, made by videoExport.ts */
+export type VideoFormat = "fcpxml" | "prores";
+export type Format = TextFormat | VideoFormat;
 
 export const FORMATS: { id: Format; ext: string; suffix: string }[] = [
   { id: "srt", ext: "srt", suffix: "" },
   { id: "vtt", ext: "vtt", suffix: "" },
   { id: "txt", ext: "txt", suffix: "" },
   { id: "tstxt", ext: "txt", suffix: ".timestamps" },
+  { id: "fcpxml", ext: "fcpxml", suffix: ".subtitles" },
+  { id: "prores", ext: "mov", suffix: ".subtitles" },
 ];
 
-export function render(format: Format, cues: Cue[], words: Word[]): string {
+export function isVideo(f: Format): f is VideoFormat {
+  return f === "fcpxml" || f === "prores";
+}
+
+export function render(format: TextFormat, cues: Cue[], words: Word[]): string {
   switch (format) {
     case "srt":
       return toSrt(cues);

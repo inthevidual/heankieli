@@ -1,7 +1,8 @@
 import { api, errorText, on, type DownloadEvent, type ProgressEvent, type SegmentEvent } from "./api";
-import { buildCues, wordsFromSegments } from "./layout";
+import { buildCues, speakerTurns, wordsFromSegments } from "./layout";
 import { cloneTemplate, TEMPLATES } from "./presets";
-import { FORMATS, outputPath, render, type Format } from "./formats";
+import { FORMATS, isVideo, outputPath, render, type Format } from "./formats";
+import { exportFcpxml, exportProres } from "./videoExport";
 import { langFromLocale, setUiLang, t, type UiLang } from "./i18n.svelte";
 import type { AppInfo, Cue, Lang, Look, LayoutRules, MediaInfo, ModelStatus, Quality, Word } from "./types";
 import { exists, writeTextFile } from "@tauri-apps/plugin-fs";
@@ -81,7 +82,9 @@ function loadSettings(): Settings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const s = JSON.parse(raw);
-      return { ...defaults, ...s, rules: { ...defaults.rules, ...s.rules }, look: { ...defaults.look, ...s.look } };
+      // a rule added since the settings were saved comes from their template
+      const tpl = cloneTemplate(s.templateId ?? "svt");
+      return { ...defaults, ...s, rules: { ...tpl.rules, ...s.rules }, look: { ...defaults.look, ...s.look } };
     }
   } catch {
     /* fresh start */
@@ -345,6 +348,33 @@ class Store {
     this.persist(it);
   }
 
+  /**
+   * Label each word with the microphone it came from, from an audio file with
+   * one microphone per channel (A1/A2 exported unmixed). The layout then
+   * starts a new subtitle where another speaker starts a sentence.
+   */
+  async loadSpeakers() {
+    const it = this.selected;
+    if (!it || it.status !== "done") return;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const file = await open({ filters: [{ name: "Audio", extensions: ["wav", "aif", "aiff", "flac", "mov", "mp4", "mxf", "m4a"] }] });
+    if (typeof file !== "string") return;
+    this.notify(t("readingSpeakers"));
+    try {
+      const labels = await api.speakerLabels(it.path, file, it.words.map((w) => ({ start: w.start, end: w.end })));
+      this.edit((ws) =>
+        ws.map((w, i) => {
+          const { spk: _, ...rest } = w;
+          return labels[i] === null || labels[i] === undefined ? rest : { ...rest, spk: labels[i]! };
+        }),
+      );
+      const turns = speakerTurns(this.selected?.words ?? []).filter(Boolean).length;
+      this.notify(t("speakersRead", { n: turns }));
+    } catch (e) {
+      this.notify(errorText(e));
+    }
+  }
+
   undo() {
     const it = this.selected;
     if (!it || !it.past.length) return;
@@ -388,16 +418,32 @@ class Store {
     if (it.status !== "done") return [];
     const fps = it.info?.hasVideo ? it.info.fps : 25;
     const cues = buildCues(it.words, this.settings.rules, fps);
-    const files = this.settings.formats.map((f) => ({
-      path: outputPath(it.path, f, it.lang, this.settings.outDir ?? undefined),
-      text: render(f, cues, it.words),
-    }));
+    const files = this.settings.formats.map((f) => ({ format: f, path: outputPath(it.path, f, it.lang, this.settings.outDir ?? undefined) }));
     if (!quiet) {
       const existing: string[] = [];
       for (const f of files) if (await exists(f.path)) existing.push(f.path.split(/[\\/]/).pop()!);
       if (existing.length && !(await ask(t("overwrite", { files: existing.join(", ") }), { kind: "warning" }))) return [];
     }
-    for (const f of files) await writeTextFile(f.path, f.text);
+    for (const f of files) {
+      if (!isVideo(f.format)) {
+        await writeTextFile(f.path, render(f.format, cues, it.words));
+        continue;
+      }
+      const look = $state.snapshot(this.settings.look) as Look;
+      const duration = it.info?.duration || (cues.length ? cues[cues.length - 1].end + 1 : 1);
+      let cancelled = false;
+      const cancel = { label: t("cancel"), run: () => { cancelled = true; api.cancelOverlay(); } };
+      const show = (key: "drawingSubs" | "encodingSubs", p: number) => {
+        if (!cancelled) this.notify(t(key, { p: Math.round(p * 100) }), key === "encodingSubs" ? cancel : undefined);
+      };
+      try {
+        if (f.format === "fcpxml") await exportFcpxml(f.path, it.info, duration, cues, look, (p) => show("drawingSubs", p));
+        else await exportProres(f.path, it.info, duration, cues, look, (stage, p) => show(stage === "draw" ? "drawingSubs" : "encodingSubs", p));
+      } catch (e) {
+        if (errorText(e) === "cancelled") return files.slice(0, files.indexOf(f)).map((x) => x.path);
+        throw e;
+      }
+    }
     return files.map((f) => f.path);
   }
 

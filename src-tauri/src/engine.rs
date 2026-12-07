@@ -134,6 +134,67 @@ struct Piece {
 
 const GAP: f64 = 0.4; // silence put between pieces
 
+/// Pauses in the speech, at least MIN_PAUSE long, found from loudness: 30 ms
+/// windows every 10 ms, quiet when below a level 35 % of the way from the
+/// noise floor (10th percentile) to loud speech (95th percentile), in dB. The
+/// speech detector only marks pauses of 1.5 s or more, and Whisper's word end
+/// times are not reliable, so without this a word runs on to the next one and
+/// subtitles cannot leave the screen in a pause.
+const MIN_PAUSE: f64 = 0.2;
+
+fn pauses(audio: &[f32], sr: f64) -> Vec<(f64, f64)> {
+    let (win, hop) = ((0.03 * sr) as usize, (0.01 * sr) as usize);
+    if audio.len() < win || hop == 0 {
+        return vec![];
+    }
+    let db: Vec<f32> = (0..=(audio.len() - win) / hop)
+        .map(|k| {
+            let w = &audio[k * hop..k * hop + win];
+            let ms = w.iter().map(|x| x * x).sum::<f32>() / win as f32;
+            10.0 * (ms + 1e-12).log10()
+        })
+        .collect();
+    let mut sorted = db.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let pct = |p: f64| sorted[((sorted.len() - 1) as f64 * p) as usize];
+    let (floor, loud) = (pct(0.10), pct(0.95));
+    let thr = floor + 0.35 * (loud - floor);
+    let t = |k: usize| k as f64 * 0.01 + 0.015; // window centre
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < db.len() {
+        if db[k] < thr {
+            let j = (k..db.len()).find(|&j| db[j] >= thr).unwrap_or(db.len());
+            if t(j) - t(k) >= MIN_PAUSE {
+                out.push((t(k), t(j)));
+            }
+            k = j;
+        } else {
+            k += 1;
+        }
+    }
+    out
+}
+
+/// A word ends where a pause starts inside it, and starts where a pause it
+/// begins in ends.
+fn fit_to_pauses(words: &mut [Word], quiet: &[(f64, f64)]) {
+    for w in words.iter_mut() {
+        let lo = quiet.partition_point(|p| p.1 <= w.start);
+        for &(a, b) in &quiet[lo..] {
+            if a >= w.end {
+                break;
+            }
+            if a <= w.start && b > w.start && b < w.end - 0.05 {
+                w.start = b; // began in a pause
+            } else if a > w.start {
+                w.end = a.max(w.start + 0.05); // a pause starts inside the word
+                break;
+            }
+        }
+    }
+}
+
 fn map_time(t: f64, pieces: &[Piece]) -> f64 {
     if pieces.is_empty() {
         return t;
@@ -254,6 +315,7 @@ pub fn run(
             (buf, pieces)
         }
     };
+    let quiet = pauses(&audio, sr);
     drop(audio);
 
     emit("loading", 0.0);
@@ -363,6 +425,7 @@ pub fn run(
             w.start = map_time(w.start, &pieces);
             w.end = map_time(w.end, &pieces).max(w.start + 0.05);
         }
+        fit_to_pauses(&mut words, &quiet);
         if words.is_empty() || is_noise_segment(&words) {
             continue;
         }
@@ -412,3 +475,33 @@ fn is_noise_segment(words: &[Word]) -> bool {
     (r.starts_with('[') && r.ends_with(']')) || (r.starts_with('(') && r.ends_with(')')) || r.chars().all(|c| c == '♪' || c.is_whitespace())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(text: &str, start: f64, end: f64) -> Word {
+        Word { text: text.into(), start, end, p: 1.0 }
+    }
+
+    #[test]
+    fn finds_a_pause_between_tones() {
+        let sr = 16_000.0;
+        let tone = |secs: f64| (0..(secs * sr) as usize).map(|i| (i as f32 * 0.05).sin() * 0.3).collect::<Vec<f32>>();
+        let mut a = tone(1.0);
+        a.extend(std::iter::repeat_n(0.0005f32, (0.5 * sr) as usize));
+        a.extend(tone(1.0));
+        let p = pauses(&a, sr);
+        assert_eq!(p.len(), 1);
+        assert!((p[0].0 - 1.0).abs() < 0.04 && (p[0].1 - 1.5).abs() < 0.04, "{p:?}");
+    }
+
+    #[test]
+    fn words_stop_at_pauses() {
+        let mut ws = vec![w("hej", 0.0, 1.98), w("då", 2.0, 2.5), w("nu", 3.0, 3.6)];
+        fit_to_pauses(&mut ws, &[(0.6, 1.9), (2.7, 3.2)]);
+        assert_eq!((ws[0].start, ws[0].end), (0.0, 0.6));
+        assert_eq!((ws[1].start, ws[1].end), (2.0, 2.5));
+        assert_eq!((ws[2].start, ws[2].end), (3.2, 3.6));
+    }
+}

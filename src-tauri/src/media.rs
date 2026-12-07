@@ -40,7 +40,7 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 }
 
 /// A command for ffmpeg/ffprobe; on Windows without a console window popping up.
-fn tool(path: PathBuf) -> Command {
+pub(crate) fn tool(path: PathBuf) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(path);
     #[cfg(windows)]

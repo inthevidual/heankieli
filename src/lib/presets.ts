@@ -20,6 +20,9 @@ export const TEMPLATES: Template[] = [
       linger: 0.5,
       balance: "bottom",
       snapFrames: true,
+      dropFinalStop: true,
+      pauseGaps: true,
+      sentenceSplit: true,
     },
     look: {
       font: "Roboto Condensed",
@@ -50,6 +53,9 @@ export const TEMPLATES: Template[] = [
       linger: 0.5,
       balance: "balanced",
       snapFrames: true,
+      dropFinalStop: false,
+      pauseGaps: false,
+      sentenceSplit: false,
     },
     look: {
       font: "Noto Sans",
@@ -79,6 +85,9 @@ export const TEMPLATES: Template[] = [
       linger: 0.3,
       balance: "balanced",
       snapFrames: true,
+      dropFinalStop: false,
+      pauseGaps: false,
+      sentenceSplit: false,
     },
     look: {
       font: "Noto Sans",
@@ -108,6 +117,9 @@ export const TEMPLATES: Template[] = [
       linger: 0.2,
       balance: "balanced",
       snapFrames: true,
+      dropFinalStop: false,
+      pauseGaps: false,
+      sentenceSplit: false,
     },
     look: {
       font: "Noto Sans",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCues, insertAt, layoutLines, len, mergeRange, replaceText, splitAt, wordsFromSegments } from "./layout";
+import { buildCues, dropFinalStop, insertAt, speakerTurns, layoutLines, len, mergeRange, replaceText, splitAt, wordsFromSegments } from "./layout";
 import { parseClock, toSrt, toText, toTimestamped, toVtt, outputPath } from "./formats";
 import { DEFAULT_TEMPLATE } from "./presets";
 import type { Word } from "./types";
@@ -149,7 +149,7 @@ describe("formats", () => {
   const cues = buildCues(words, rules);
 
   it("srt", () => {
-    expect(toSrt(cues)).toBe("1\n00:00:01,000 --> 00:00:02,500\nHej där.\n\n2\n00:00:05,000 --> 00:00:06,500\nHur mår du?\n");
+    expect(toSrt(cues)).toBe("1\n00:00:01,000 --> 00:00:02,500\nHej där\n\n2\n00:00:05,000 --> 00:00:06,500\nHur mår du?\n");
   });
   it("vtt", () => {
     expect(toVtt(cues).startsWith("WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\n")).toBe(true);
@@ -166,5 +166,58 @@ describe("formats", () => {
   it("output path", () => {
     expect(outputPath("/a/b/film.mp4", "srt", "sv")).toBe("/a/b/film.sv.srt");
     expect(outputPath("/a/b/film.mp4", "tstxt", "en")).toBe("/a/b/film.en.timestamps.txt");
+  });
+});
+
+describe("dropFinalStop", () => {
+  it("drops only the full stop that ends the subtitle", () => {
+    expect(dropFinalStop(["Hej då. Vi ses", "i morgon."])).toEqual(["Hej då. Vi ses", "i morgon"]);
+    expect(dropFinalStop(["Kommer du?"])).toEqual(["Kommer du?"]);
+    expect(dropFinalStop(["Akta dig!"])).toEqual(["Akta dig!"]);
+    expect(dropFinalStop(["Jag vet inte..."])).toEqual(["Jag vet inte..."]);
+    expect(dropFinalStop(["Han sa ”nej.”"])).toEqual(["Han sa ”nej”"]);
+    expect(dropFinalStop([])).toEqual([]);
+  });
+});
+
+describe("pauseGaps", () => {
+  const words = [...speak("Det ska vi ta reda på idag.", 28.3, 3), ...speak("Vi har tagit oss till skolan.", 33.8, 3)];
+  words[7].seg = true;
+  it("ends a subtitle soon after its speech in a pause", () => {
+    const c = buildCues(words, { ...rules, pauseGaps: true });
+    expect(c.length).toBe(2);
+    expect(c[0].end).toBeCloseTo(words[6].end + 0.15, 5);
+  });
+  it("without it, reading time holds the subtitle up", () => {
+    const c = buildCues(words, { ...rules, pauseGaps: false, minDuration: 3 });
+    expect(c[0].end).toBeGreaterThan(words[6].end + 0.5);
+  });
+});
+
+describe("sentenceSplit", () => {
+  const words = speak("Du sitter hemma i soffan och kollar. Och det är riktigt spännande idag.", 0, 2.6);
+  it("starts a new sentence in a new subtitle", () => {
+    const c = buildCues(words, { ...rules, sentenceSplit: true });
+    expect(c.map((x) => x.lines.join(" "))).toEqual(["Du sitter hemma i soffan och kollar", "Och det är riktigt spännande idag"]);
+  });
+  it("without it, the new sentence may take the second line", () => {
+    const c = buildCues(words, { ...rules, sentenceSplit: false, dropFinalStop: false });
+    expect(c.length).toBe(1);
+    expect(c[0].lines).toEqual(["Du sitter hemma i soffan och kollar.", "Och det är riktigt spännande idag."]);
+  });
+});
+
+describe("speaker turns", () => {
+  const q = speak("Tycker du om hockey?", 0, 3).map((w) => ({ ...w }));
+  const a = speak("Ja. Det är kul.", 1.5, 3).map((w) => ({ ...w, spk: 1 }));
+  const words = [...q, ...a];
+  it("starts a new subtitle when another speaker starts a sentence", () => {
+    const c = buildCues(words, { ...rules, sentenceSplit: false });
+    expect(c[0].lines.join(" ")).toBe("Tycker du om hockey?");
+    expect(c[1].lines.join(" ")).toMatch(/^Ja\./);
+  });
+  it("marks turns only where the speaker changes at a sentence start", () => {
+    expect(speakerTurns(words).map((t, i) => (t ? i : -1)).filter((i) => i >= 0)).toEqual([4]);
+    expect(speakerTurns(words.map(({ spk, ...w }) => w)).some(Boolean)).toBe(false);
   });
 });

@@ -68,6 +68,9 @@
       </div>
     </div>
     <label class="check"><input type="checkbox" bind:checked={store.settings.rules.snapFrames} />{t("snapFrames")}</label>
+    <label class="check"><input type="checkbox" bind:checked={store.settings.rules.dropFinalStop} />{t("dropFinalStop")}</label>
+    <label class="check"><input type="checkbox" bind:checked={store.settings.rules.pauseGaps} />{t("pauseGaps")}</label>
+    <label class="check"><input type="checkbox" bind:checked={store.settings.rules.sentenceSplit} />{t("sentenceSplit")}</label>
   </div>
 
   <h3>{t("look")}</h3>

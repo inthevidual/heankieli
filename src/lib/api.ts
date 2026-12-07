@@ -21,7 +21,28 @@ export const api = {
   saveProject: (mediaPath: string, data: string) => invoke<void>("save_project", { mediaPath, data }),
   loadProject: (mediaPath: string) => invoke<string | null>("load_project", { mediaPath }),
   deleteProject: (mediaPath: string) => invoke<void>("delete_project", { mediaPath }),
+  overlayFramesDir: (path: string | null) => invoke<string>("overlay_frames_dir", { path }),
+  renderOverlay: async (job: OverlayJob, onProgress?: (p: number) => void) => {
+    const un = onProgress ? await on<number>("overlay-progress", onProgress) : null;
+    try {
+      await invoke<void>("render_overlay", { job });
+    } finally {
+      un?.();
+    }
+  },
+  cancelOverlay: () => invoke<void>("cancel_overlay"),
+  speakerLabels: (mediaPath: string, speakerPath: string, words: { start: number; end: number }[]) =>
+    invoke<(number | null)[]>("speaker_labels", { mediaPath, speakerPath, words }),
 };
+
+export interface OverlayJob {
+  dir: string;
+  out: string;
+  num: number;
+  den: number;
+  frames: number;
+  cues: { file: string; start: number; end: number }[];
+}
 
 export interface DownloadEvent {
   id: string;

@@ -163,8 +163,44 @@ export function layoutLines(words: Word[], from: number, to: number, rules: Layo
 export let SENTENCE_INSIDE = 14;
 export function setSentenceInside(v: number) { SENTENCE_INSIDE = v; }
 
+/**
+ * With rules.sentenceSplit: the cost of a sentence ending at the line break,
+ * and of one ending mid-line (higher than without, so a new sentence gets its
+ * own subtitle even when that makes the previous one a little fast to read).
+ */
+const SENTENCE_AT_BREAK = 14;
+const SENTENCE_INSIDE_SPLIT = 24;
+
 /** Pauses longer than this always end a subtitle. */
 const HARD_PAUSE = 2.0;
+
+/**
+ * Where another speaker starts a sentence. Each sentence takes the
+ * microphone most of its words came from ("neither clearly" counts as one
+ * too, often an interviewer on another track); a sentence whose microphone
+ * differs from the one before starts a turn. Without speaker labels, none.
+ */
+export function speakerTurns(words: Word[]): boolean[] {
+  const turns = new Array<boolean>(words.length).fill(false);
+  if (!words.some((w) => w.spk !== undefined)) return turns;
+  let prev: number | null = null;
+  let i = 0;
+  while (i < words.length) {
+    let j = i + 1;
+    while (j < words.length && !SENTENCE_END.test(words[j - 1].text)) j++;
+    const count = new Map<number, number>();
+    for (let k = i; k < j; k++) {
+      const c = words[k].spk ?? -1;
+      count.set(c, (count.get(c) ?? 0) + 1);
+    }
+    let who = -1, most = -1;
+    for (const [c, n] of count) if (n > most) [who, most] = [c, n];
+    if (prev !== null && who !== prev) turns[i] = true;
+    prev = who;
+    i = j;
+  }
+  return turns;
+}
 
 /** Split the words into cues. Returns [from, to) index pairs. */
 export function segment(words: Word[], rules: LayoutRules): [number, number][] {
@@ -172,7 +208,8 @@ export function segment(words: Word[], rules: LayoutRules): [number, number][] {
   if (n === 0) return [];
   // allowed cue starts
   const canStart = (i: number) => i === 0 || !words[i].join;
-  const mustStart = (i: number) => i === 0 || (!words[i].join && (!!words[i].br || words[i].start - words[i - 1].end > HARD_PAUSE));
+  const turns = speakerTurns(words);
+  const mustStart = (i: number) => i === 0 || (!words[i].join && (!!words[i].br || turns[i] || words[i].start - words[i - 1].end > HARD_PAUSE));
 
   const best = new Array<number>(n + 1).fill(Infinity);
   const prev = new Array<number>(n + 1).fill(-1);
@@ -213,7 +250,8 @@ export function segment(words: Word[], rules: LayoutRules): [number, number][] {
       for (let k = i + 1; k < j; k++) {
         if (SENTENCE_END.test(words[k - 1].text)) {
           const atLineBreak = lay.lines.length > 1 && joinWords(words, i, k) === lay.lines[0];
-          if (!atLineBreak) cost += SENTENCE_INSIDE;
+          if (!atLineBreak) cost += rules.sentenceSplit ? Math.max(SENTENCE_INSIDE, SENTENCE_INSIDE_SPLIT) : SENTENCE_INSIDE;
+          else if (rules.sentenceSplit) cost += SENTENCE_AT_BREAK;
         }
       }
       const total = best[i] + cost;
@@ -240,6 +278,19 @@ export function snap(t: number, fps: number | undefined): number {
   return Math.round(t * fps) / fps;
 }
 
+/**
+ * Swedish TV leaves out the full stop that ends a subtitle: the subtitle
+ * going away ends the sentence. Question and exclamation marks stay, as do
+ * full stops inside the subtitle and an ellipsis (the speaker trails off).
+ */
+export function dropFinalStop(lines: string[]): string[] {
+  if (!lines.length) return lines;
+  const last = lines[lines.length - 1];
+  const m = last.match(/^(.*?[^.])\.(["'”’»)]*)$/s);
+  if (!m) return lines;
+  return [...lines.slice(0, -1), m[1] + m[2]];
+}
+
 /** Compute the cues: segmentation, line breaks and timing. */
 export function buildCues(words: Word[], rules: LayoutRules, fps?: number): Cue[] {
   const spans = segment(words, rules);
@@ -253,7 +304,7 @@ export function buildCues(words: Word[], rules: LayoutRules, fps?: number): Cue[
       to,
       start: first.cueStart ?? first.start,
       end: last.cueEnd ?? last.end,
-      lines: lay.lines,
+      lines: rules.dropFinalStop ? dropFinalStop(lay.lines) : lay.lines,
       overflow: !lay.fits || last.end - first.start > rules.maxDuration + 0.5,
       cps: 0,
     };
@@ -268,14 +319,19 @@ export function buildCues(words: Word[], rules: LayoutRules, fps?: number): Cue[
     const lockedEnd = words[c.to - 1].cueEnd !== undefined;
     const chars = c.lines.reduce((a, l) => a + len(l), 0);
     if (!lockedEnd) {
-      const need = Math.max(rules.minDuration, chars / rules.maxCps);
-      let target = Math.max(c.end + Math.min(rules.linger, 0.3), c.start + need);
+      // With pauseGaps, reading time does not hold a subtitle up into a pause:
+      // it goes 0.15 s after its speech, and only gaps under 0.25 s (6 frames)
+      // are closed, so any pause of 0.4 s or more leaves the screen empty.
+      const need = rules.pauseGaps ? rules.minDuration : Math.max(rules.minDuration, chars / rules.maxCps);
+      const linger = Math.min(rules.linger, rules.pauseGaps ? 0.15 : 0.3);
+      const bridge = rules.pauseGaps ? 0.25 : 0.5;
+      let target = Math.max(c.end + linger, c.start + need);
       target = Math.min(target, Math.max(c.end, c.start + rules.maxDuration));
       if (next) {
         const nextStart = next.start;
         target = Math.min(target, nextStart - gap);
         // close short gaps so subtitles do not flicker off and on
-        if (nextStart - target < 0.5 && nextStart - c.end < 1.0) target = nextStart - gap;
+        if (nextStart - target < bridge && (rules.pauseGaps || nextStart - c.end < 1.0)) target = nextStart - gap;
       }
       c.end = Math.max(target, c.start + frame);
     } else if (next && c.end > next.start - gap && words[next.from].cueStart === undefined) {
