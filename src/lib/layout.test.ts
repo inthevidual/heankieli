@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCues, dropFinalStop, insertAt, speakerTurns, layoutLines, len, mergeRange, replaceText, splitAt, wordsFromSegments } from "./layout";
+import { buildCues, dropFinalStop, editCue, insertAt, speakerTurns, layoutLines, len, mergeRange, replaceText, splitAt, wordsFromSegments } from "./layout";
 import { parseClock, toSrt, toText, toTimestamped, toVtt, outputPath } from "./formats";
 import { DEFAULT_TEMPLATE } from "./presets";
 import type { Word } from "./types";
@@ -130,6 +130,20 @@ describe("edits survive a re-flow", () => {
 
   it("empty text deletes", () => {
     expect(replaceText(words, 0, 2, "  ").length).toBe(words.length - 2);
+  });
+
+  it("an edited subtitle keeps its words", () => {
+    const r = { ...rules, maxChars: 20 };
+    const cues = buildCues(words, r);
+    const c = cues[1];
+    for (const text of ["x", "Fyra fem sex sju och lite till här"]) {
+      const w = editCue(words, c.from, c.to, text);
+      const n = text.split(" ").length;
+      const after = buildCues(w, r);
+      expect(after.some((q) => q.from === c.from)).toBe(true);
+      expect(after.some((q) => q.to === c.from + n)).toBe(true);
+      expect(after[0].to).toBe(cues[0].to);
+    }
   });
 
   it("inserted subtitle stands alone at its time", () => {

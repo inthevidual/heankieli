@@ -406,6 +406,22 @@ export function replaceText(words: Word[], from: number, to: number, text: strin
   return [...words.slice(0, from), ...fresh, ...words.slice(to)];
 }
 
+/**
+ * Replace a subtitle's text as the user typed it, and pin its edges so the
+ * re-flow can't move its words into the neighbouring subtitles (or theirs into it).
+ */
+export function editCue(words: Word[], from: number, to: number, text: string): Word[] {
+  const out = replaceText(words, from, to, text);
+  const end = to + (out.length - words.length);
+  if (end <= from) return out;
+  const pin = (i: number) => {
+    if (i > 0 && i < out.length && !out[i].join) out[i] = { ...out[i], br: true };
+  };
+  pin(from);
+  pin(end);
+  return out;
+}
+
 /** Start a new subtitle at word i. */
 export function splitAt(words: Word[], i: number): Word[] {
   if (i <= 0 || i >= words.length) return words;

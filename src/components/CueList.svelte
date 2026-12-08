@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { store } from "../lib/store.svelte";
   import { t } from "../lib/i18n.svelte";
-  import { deleteRange, insertAt, mergeRange, replaceText, setTiming, splitAt, unlockRange } from "../lib/layout";
+  import { deleteRange, insertAt, mergeRange, editCue, setTiming, splitAt, unlockRange } from "../lib/layout";
   import { parseClock, shortClock } from "../lib/formats";
   import type { Cue, Word } from "../lib/types";
   import Icon from "./Icon.svelte";
@@ -76,7 +76,7 @@
     const c = cues[editing];
     editing = null;
     if (!c) return null;
-    if (editText !== plainText(c)) store.edit((w) => replaceText(w, c.from, c.to, editText));
+    if (editText !== plainText(c)) store.edit((w) => editCue(w, c.from, c.to, editText));
     return c;
   }
 
@@ -112,11 +112,11 @@
     const total = editText.trim().split(/\s+/).filter(Boolean).length;
     editing = null;
     if (nBefore <= 0 || nBefore >= total) {
-      if (editText !== plainText(c)) store.edit((w) => replaceText(w, c.from, c.to, editText));
+      if (editText !== plainText(c)) store.edit((w) => editCue(w, c.from, c.to, editText));
       return;
     }
     const text = editText;
-    store.edit((w) => splitAt(replaceText(w, c.from, c.to, text), c.from + nBefore));
+    store.edit((w) => splitAt(editCue(w, c.from, c.to, text), c.from + nBefore));
   }
 
   function merge(c: Cue) {
@@ -186,7 +186,7 @@
         let s = "";
         for (let k = c.from; k < c.to; k++) s += (k > c.from ? (out[k].nl ? "\n" : " ") : "") + out[k].text;
         const r = s.replace(re, replacement);
-        if (r !== s) out = replaceText(out, c.from, c.to, r);
+        if (r !== s) out = editCue(out, c.from, c.to, r);
       }
       return out;
     });
